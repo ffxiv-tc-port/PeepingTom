@@ -94,15 +94,20 @@ internal sealed class TargetRecordStore : IDisposable {
 
         var records = Snapshot(out var version);
         Volatile.Write(ref saving, 1);
-        saveTask = Task.Run(() => {
+        saveTask = StartSave(records);
+        savedVersion = version;
+        sinceSave.Restart();
+    }
+
+    // 獨立成方法：lambda 捕獲的區域變數若留在 Tick，閉包會在 Tick 入口每幀配置一次。
+    private Task StartSave(List<TargetRecordData> records) {
+        return Task.Run(() => {
             try {
                 Write(records);
             } finally {
                 Volatile.Write(ref saving, 0);
             }
         });
-        savedVersion = version;
-        sinceSave.Restart();
     }
 
     private List<TargetRecordData> Snapshot(out int version) {
