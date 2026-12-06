@@ -112,7 +112,7 @@ namespace PeepingTom {
             Plugin.Ui.MainWindow.RestoreFocusIfHidden();
 
             var inPvp = Plugin.InPvp;
-            if (settleRequested || inPvp && !lastInPvp) {
+            if (WatchRules.ShouldSettle(settleRequested, inPvp, lastInPvp)) {
                 settleRequested = false;
                 SettleCurrent();
             }

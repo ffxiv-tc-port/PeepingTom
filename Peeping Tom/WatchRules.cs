@@ -12,6 +12,14 @@ internal static class WatchRules {
         return lastDrawnFrame >= 0 && currentFrame - lastDrawnFrame <= VisibleFrameSlack;
     }
 
+    /// <summary>
+    /// 每次 Framework.Update 判一次。換區事件觸發時 IsPvP 還是上一區的值，所以事件只設旗標、不看 PvP；
+    /// 進 PvP 由這裡以上一幀比對抓上升緣。
+    /// </summary>
+    internal static bool ShouldSettle(bool settleRequested, bool inPvp, bool wasInPvp) {
+        return settleRequested || inPvp && !wasInPvp;
+    }
+
     internal static bool ShouldPoll(TimeSpan sinceLastPoll, int pollFrequencyMs) {
         return sinceLastPoll > TimeSpan.FromMilliseconds(pollFrequencyMs);
     }
