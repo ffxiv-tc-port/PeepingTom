@@ -47,11 +47,25 @@ namespace PeepingTom {
 
         internal TargetRecordStore Records { get; }
 
+        /// <summary>每次 Framework.Update 加一（PvP 中也加）；主視窗用它判斷最近有沒有被畫。</summary>
+        internal long FrameCounter { get; private set; }
+
+        private volatile bool settleRequested;
+        private bool lastInPvp;
+
+        // 只在框架執行緒碰；音效分頁與播放共用，列舉只在 RefreshSoundDevices 一處。
+        private List<DirectSoundDeviceInfo>? soundDevices;
+        private bool slowSoundLogged;
+        private bool soundEnumerateFailureLogged;
+
         public TargetWatcher(Plugin plugin) {
             Plugin = plugin;
             Records = new TargetRecordStore(Service.Interface.GetPluginConfigDirectory());
-            UpdateWatch.Start();
+        }
 
+        /// <summary>Plugin 建構子最後才呼叫：Update() 會用到 Ui 與 IpcManager。</summary>
+        internal void Start() {
+            UpdateWatch.Start();
             Service.Framework.Update += OnFrameworkUpdate;
         }
 
@@ -60,21 +74,75 @@ namespace PeepingTom {
             Records.Dispose();
         }
 
+        /// <summary>任何執行緒都可呼叫；下一次 Framework.Update 才在框架執行緒結算。</summary>
+        internal void RequestSettle() {
+            settleRequested = true;
+        }
+
+        internal IReadOnlyList<DirectSoundDeviceInfo> SoundDevices {
+            get {
+                if (soundDevices == null) {
+                    RefreshSoundDevices();
+                }
+
+                return soundDevices!;
+            }
+        }
+
+        internal void RefreshSoundDevices() {
+            try {
+                soundDevices = DirectSoundOut.Devices.ToList();
+            } catch (Exception ex) {
+                soundDevices = [];
+                if (!soundEnumerateFailureLogged) {
+                    soundEnumerateFailureLogged = true;
+                    Service.Log.Warning(ex, "Could not enumerate sound devices");
+                }
+            }
+        }
+
         public void ClearPrevious() {
             Previous.Clear();
             Blacklist.Clear();
         }
 
         private void OnFrameworkUpdate(IFramework framework1) {
+            FrameCounter++;
             Records.Tick();
+            Plugin.Ui.MainWindow.RestoreFocusIfHidden();
 
-            if (Plugin.InPvp) {
+            var inPvp = Plugin.InPvp;
+            if (settleRequested || inPvp && !lastInPvp) {
+                settleRequested = false;
+                SettleCurrent();
+            }
+
+            lastInPvp = inPvp;
+            if (inPvp) {
                 return;
             }
 
-            if (UpdateWatch.Elapsed > TimeSpan.FromMilliseconds(Plugin.Config.PollFrequency)) {
+            if (WatchRules.ShouldPoll(UpdateWatch.Elapsed, Plugin.Config.PollFrequency)) {
+                UpdateWatch.Restart();
                 Update();
             }
+        }
+
+        // 換區、進 PvP：PvP 與讀圖期間 Update() 不跑，不先結算的話這段時間會算進盯人秒數。
+        private void SettleCurrent() {
+            var now = DateTime.UtcNow;
+            foreach (var stopped in Current) {
+                Records.Tracker.Depart(stopped.GameObjectId, now);
+
+                try {
+                    Plugin.IpcManager.SendStoppedTargeting(stopped);
+                } catch (Exception ex) {
+                    Service.Log.Error(ex, "Failed to send IPC message");
+                }
+            }
+
+            Current = [];
+            LastTargetAmount = 0;
         }
 
         private void Update() {
@@ -413,12 +481,36 @@ namespace PeepingTom {
         }
 
         private void PlaySound() {
-            var soundDevice = DirectSoundOut.Devices.FirstOrDefault(d => d.Guid == Plugin.Config.SoundDeviceNew);
+            var watch = Stopwatch.StartNew();
+            var enumerated = soundDevices == null;
+            DirectSoundDeviceInfo? soundDevice = null;
+            foreach (var candidate in SoundDevices) {
+                if (candidate.Guid == Plugin.Config.SoundDeviceNew) {
+                    soundDevice = candidate;
+                    break;
+                }
+            }
+
+            var lookupMs = watch.Elapsed.TotalMilliseconds;
             if (soundDevice == null) {
+                ReportSlowSound(lookupMs, lookupMs, enumerated);
                 return;
             }
 
-            var device = soundDevice.Guid;
+            StartSoundThread(soundDevice.Guid);
+            ReportSlowSound(lookupMs, watch.Elapsed.TotalMilliseconds, enumerated);
+        }
+
+        private void ReportSlowSound(double lookupMs, double totalMs, bool enumerated) {
+            if (slowSoundLogged || totalMs <= 20) {
+                return;
+            }
+
+            slowSoundLogged = true;
+            Service.Log.Information($"Targeting sound took {totalMs:F1} ms on the framework thread (device lookup {lookupMs:F1} ms, enumerated: {enumerated}); logged once per load");
+        }
+
+        private void StartSoundThread(Guid device) {
             new Thread(() => {
                 // 執行緒入口冒出的未處理例外會讓整個遊戲結束。
                 try {

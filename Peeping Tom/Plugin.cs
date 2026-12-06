@@ -1,9 +1,7 @@
 ﻿using Dalamud.Game.Command;
 using Dalamud.Plugin;
-using System.Collections.Generic;
 using System.Globalization;
 using PeepingTom.Resources;
-using Lumina.Excel.Sheets;
 
 namespace PeepingTom {
     // ReSharper disable once ClassNeverInstantiated.Global
@@ -15,7 +13,7 @@ namespace PeepingTom {
         internal TargetWatcher Watcher { get; }
         internal IpcManager IpcManager { get; }
 
-        internal bool InPvp { get; private set; }
+        internal bool InPvp => Service.ClientState.IsPvP;
 
         public Plugin(IDalamudPluginInterface pluginInterface) {
             pluginInterface.Create<Service>();
@@ -24,7 +22,6 @@ namespace PeepingTom {
             Config.Initialize(Service.Interface);
             Watcher = new TargetWatcher(this);
             Ui = new PluginUi(this);
-            IpcManager = new IpcManager(this);
 
             OnLanguageChange(Service.Interface.UiLanguage);
             Service.Interface.LanguageChanged += OnLanguageChange;
@@ -39,12 +36,16 @@ namespace PeepingTom {
                 HelpMessage = "Alias for /ppeepingtom",
             });
 
-            Service.ClientState.Login += OnLogin;
-            Service.ClientState.Logout += OnLogout;
-            Service.ClientState.TerritoryChanged += OnTerritoryChange;
             Service.Interface.UiBuilder.Draw += Ui.Draw;
             Service.Interface.UiBuilder.OpenConfigUi += Ui.SettingsWindow.Toggle;
             Service.Interface.UiBuilder.OpenMainUi += Ui.MainWindow.Toggle;
+
+            // IPC 放最後（建構子之後擲例外時 Dalamud 不收回 IPC 註冊）；之後只剩不會擲的訂閱，而且會用到 IpcManager。
+            IpcManager = new IpcManager(this);
+            Service.ClientState.Login += OnLogin;
+            Service.ClientState.Logout += OnLogout;
+            Service.ClientState.TerritoryChanged += OnTerritoryChange;
+            Watcher.Start();
         }
 
         public void Dispose() {
@@ -69,12 +70,7 @@ namespace PeepingTom {
         }
 
         private void OnTerritoryChange(ushort e) {
-            try {
-                var territory = Service.DataManager.GetExcelSheet<TerritoryType>().GetRow(e);
-                InPvp = territory.IsPvpZone;
-            } catch (KeyNotFoundException) {
-                Service.Log.Warning("Could not get territory for current zone");
-            }
+            Watcher.RequestSettle();
         }
 
         private void OnCommand(string command, string args) {

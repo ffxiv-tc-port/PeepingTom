@@ -402,6 +402,15 @@ namespace PeepingTom.Resources {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Refresh devices.
+        /// </summary>
+        internal static string SettingsSoundRefreshDevices {
+            get {
+                return ResourceManager.GetString("SettingsSoundRefreshDevices", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Path to audio file.
         /// </summary>
         internal static string SettingsSoundPath {

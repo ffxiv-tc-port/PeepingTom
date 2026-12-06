@@ -90,6 +90,9 @@
     <data name="SettingsSoundOutputDevice" xml:space="preserve">
         <value>輸出裝置</value>
     </data>
+    <data name="SettingsSoundRefreshDevices" xml:space="preserve">
+        <value>重新整理裝置清單</value>
+    </data>
     <data name="SettingsSoundCooldown" xml:space="preserve">
         <value>音效冷卻時間（秒）</value>
     </data>

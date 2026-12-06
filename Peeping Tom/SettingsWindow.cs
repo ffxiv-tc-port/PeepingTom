@@ -1,12 +1,10 @@
 ﻿using System;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Interface;
 using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Bindings.ImGui;
-using NAudio.Wave;
 using PeepingTom.Resources;
 
 namespace PeepingTom;
@@ -15,6 +13,8 @@ public class SettingsWindow : Window {
     
     private Plugin Plugin { get; }
     private FileDialogManager FileDialogManager { get; }
+
+    private bool soundTabWasOpen;
     
     public SettingsWindow(Plugin plugin) : base(string.Format(Language.SettingsTitle, Plugin.Name) + "###ptom-settings") {
         Plugin = plugin;
@@ -32,8 +32,20 @@ public class SettingsWindow : Window {
         base.PreDraw();
     }
 
+    public override void OnClose() {
+        soundTabWasOpen = false;
+        base.OnClose();
+    }
+
     public override void Draw() {
-        if (!ImGui.BeginTabBar("##settings-tabs")) return;
+        soundTabWasOpen = DrawTabBar();
+    }
+
+    /// <summary>回傳音效分頁這一幀有沒有開著（剛切過去時重新列舉裝置）。</summary>
+    private bool DrawTabBar() {
+        if (!ImGui.BeginTabBar("##settings-tabs")) return false;
+
+        var soundTabOpen = false;
         
         if (ImGui.BeginTabItem($"{Language.SettingsMarkersTab}###markers-tab")) {
             var markTargeted = Plugin.Config.MarkTargeted;
@@ -138,6 +150,11 @@ public class SettingsWindow : Window {
         }
 
         if (ImGui.BeginTabItem($"{Language.SettingsSoundTab}###sound-tab")) {
+            soundTabOpen = true;
+            if (!soundTabWasOpen) {
+                Plugin.Watcher.RefreshSoundDevices();
+            }
+
             var playSound = Plugin.Config.PlaySoundOnTarget;
             if (ImGui.Checkbox(Language.SettingsSoundEnabled, ref playSound)) {
                 Plugin.Config.PlaySoundOnTarget = playSound;
@@ -188,9 +205,16 @@ public class SettingsWindow : Window {
                 Plugin.Config.Save();
             }
 
-            var devices = DirectSoundOut.Devices.ToList();
-            var soundDevice = devices.FirstOrDefault(d => d.Guid == Plugin.Config.SoundDeviceNew);
-            var name = soundDevice != null ? soundDevice.Description : Language.SettingsSoundInvalidDevice;
+            var devices = Plugin.Watcher.SoundDevices;
+            string? name = null;
+            foreach (var device in devices) {
+                if (device.Guid == Plugin.Config.SoundDeviceNew) {
+                    name = device.Description;
+                    break;
+                }
+            }
+
+            name ??= Language.SettingsSoundInvalidDevice;
 
             if (ImGui.BeginCombo($"{Language.SettingsSoundOutputDevice}###sound-output-device-combo", name)) {
                 for (var deviceNum = 0; deviceNum < devices.Count; deviceNum++) {
@@ -204,6 +228,11 @@ public class SettingsWindow : Window {
                 }
 
                 ImGui.EndCombo();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button($"{Language.SettingsSoundRefreshDevices}###sound-refresh-devices")) {
+                Plugin.Watcher.RefreshSoundDevices();
             }
 
             var soundCooldown = Plugin.Config.SoundCooldown;
@@ -372,5 +401,6 @@ public class SettingsWindow : Window {
         }
 
         ImGui.EndTabBar();
+        return soundTabOpen;
     }
 }

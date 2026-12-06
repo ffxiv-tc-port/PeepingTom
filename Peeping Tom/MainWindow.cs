@@ -21,9 +21,14 @@ internal class MainWindow : Window {
     private PluginUi Ui { get; }
     private Plugin Plugin { get; }
     
-    public bool IsVisible { get; private set; }
-    
-    private ulong? PreviousFocus { get; set; } = new();
+    private long lastDrawnFrame = -1;
+
+    /// <summary>最近兩次 Framework.Update 內畫過主視窗內容。關窗、DrawConditions 擋住、摺疊、Dalamud 自動隱藏介面都算沒畫。</summary>
+    public bool IsVisible => WatchRules.IsRecentlyDrawn(Plugin.Watcher.FrameCounter, lastDrawnFrame);
+
+    // 滑過名單前的焦點目標（uint.MaxValue＝原本沒有焦點），與我們改成的那位；只存 id，不跨幀存物件。
+    private ulong? PreviousFocus { get; set; }
+    private ulong ourFocusId;
 
     // 只在 Draw 那一幀內有內容：IGameObject 包裝會被就地改寫成別的物件，不可留到下一幀。
     private readonly Dictionary<ulong, IGameObject> objectsThisFrame = new();
@@ -50,11 +55,6 @@ internal class MainWindow : Window {
         UpdateConfig();
     }
 
-    public override void Update() {
-        IsVisible = false;
-        base.Update();
-    }
-
     public override void PreDraw() {
         Flags = ImGuiWindowFlags.None;
         if (!Plugin.Config.AllowMovement) {
@@ -77,7 +77,7 @@ internal class MainWindow : Window {
     }
 
     private void DrawContents() {
-        IsVisible = true;
+        lastDrawnFrame = Plugin.Watcher.FrameCounter;
         var targeting = Plugin.Watcher.CurrentTargeters;
         var previousTargeters = Plugin.Config.KeepHistory ? Plugin.Watcher.PreviousTargeters : null;
 
@@ -139,18 +139,34 @@ internal class MainWindow : Window {
             ImGui.EndListBox();
         }
 
-        var previousFocus = PreviousFocus;
-        if (Plugin.Config.FocusTargetOnHover && !anyHovered && previousFocus != null) {
-            if (previousFocus == uint.MaxValue) {
-                Service.TargetManager.FocusTarget = null;
-            } else {
-                var actor = Service.ObjectTable.FirstOrDefault(a => a.GameObjectId == previousFocus);
-                // either target the actor if still present or target nothing
-                Service.TargetManager.FocusTarget = actor;
-            }
+        ResolveFocus(anyHovered);
+    }
 
-            PreviousFocus = null;
+    /// <summary>框架執行緒每幀呼叫：主視窗沒在畫時，滑過名單改掉的焦點目標不會等到下次畫才還原。</summary>
+    internal void RestoreFocusIfHidden() {
+        if (PreviousFocus != null && !IsVisible) {
+            ResolveFocus(false);
         }
+    }
+
+    private void ResolveFocus(bool hoveringRow) {
+        var previousFocus = PreviousFocus;
+        var current = previousFocus == null ? null : Service.TargetManager.FocusTarget?.GameObjectId;
+        switch (WatchRules.DecideFocus(previousFocus != null, hoveringRow, ourFocusId, current)) {
+            case WatchRules.FocusAction.Keep:
+                return;
+            case WatchRules.FocusAction.Restore:
+                if (previousFocus == uint.MaxValue) {
+                    Service.TargetManager.FocusTarget = null;
+                } else {
+                    // either target the actor if still present or target nothing
+                    Service.TargetManager.FocusTarget = Service.ObjectTable.FirstOrDefault(a => a.GameObjectId == previousFocus);
+                }
+
+                break;
+        }
+
+        PreviousFocus = null;
     }
     
      private void AddEntry(Targeter targeter, IGameObject? obj, ref bool anyHovered, ImGuiSelectableFlags flags = ImGuiSelectableFlags.None) {
@@ -205,6 +221,7 @@ internal class MainWindow : Window {
             if (Plugin.Config.FocusTargetOnHover && hover && obj != null) {
                 PreviousFocus ??= Service.TargetManager.FocusTarget?.GameObjectId ?? uint.MaxValue;
                 Service.TargetManager.FocusTarget = obj;
+                ourFocusId = obj.GameObjectId;
             }
 
             if (left) {
