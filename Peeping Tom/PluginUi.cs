@@ -28,6 +28,7 @@ namespace PeepingTom {
         }
 
         public void Dispose() {
+            SettingsWindow.FlushPendingSave();
             WindowSystem.RemoveAllWindows();
         }
 

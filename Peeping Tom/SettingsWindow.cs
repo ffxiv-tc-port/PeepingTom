@@ -14,31 +14,49 @@ public class SettingsWindow : Window {
     private Plugin Plugin { get; }
     private FileDialogManager FileDialogManager { get; }
 
+    // 拖拉條與顏色選取器拖動中只改記憶體裡的值，放開（沒有作用中的項目）、關窗或卸載時才寫檔。
+    private bool pendingSave;
     private bool soundTabWasOpen;
     
     public SettingsWindow(Plugin plugin) : base(string.Format(Language.SettingsTitle, Plugin.Name) + "###ptom-settings") {
         Plugin = plugin;
         
-        Size = new Vector2(700, 300);
-        SizeCondition = ImGuiCond.Always;
-        Flags = ImGuiWindowFlags.NoResize;
-        
+        SizeCondition = ImGuiCond.FirstUseEver;
+
         FileDialogManager = new FileDialogManager();
         
     }
 
     public override void PreDraw() {
         FileDialogManager.Draw();
+
+        // Dalamud 會再乘 GlobalScale；要的是依字級，所以先除掉。
+        var size = new Vector2(700, 300) * (ImGui.GetFontSize() / 16f / ImGuiHelpers.GlobalScale);
+        Size = size;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = size };
         base.PreDraw();
     }
 
     public override void OnClose() {
         soundTabWasOpen = false;
+        FlushPendingSave();
         base.OnClose();
+    }
+
+    internal void FlushPendingSave() {
+        if (!pendingSave) {
+            return;
+        }
+
+        pendingSave = false;
+        Plugin.Config.Save();
     }
 
     public override void Draw() {
         soundTabWasOpen = DrawTabBar();
+        if (pendingSave && !ImGui.IsAnyItemActive()) {
+            FlushPendingSave();
+        }
     }
 
     /// <summary>回傳音效分頁這一幀有沒有開著（剛切過去時重新列舉裝置）。</summary>
@@ -57,14 +75,14 @@ public class SettingsWindow : Window {
             var targetedColour = Plugin.Config.TargetedColour;
             if (ImGui.ColorEdit4(Language.SettingsMarkersMarkTargetColour, ref targetedColour)) {
                 Plugin.Config.TargetedColour = targetedColour;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             var targetedSize = Plugin.Config.TargetedSize;
             if (ImGui.DragFloat(Language.SettingsMarkersMarkTargetSize, ref targetedSize, 0.01f, 0f, 15f)) {
                 targetedSize = Math.Max(0f, targetedSize);
                 Plugin.Config.TargetedSize = targetedSize;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             ImGui.Spacing();
@@ -78,14 +96,14 @@ public class SettingsWindow : Window {
             var targetingColour = Plugin.Config.TargetingColour;
             if (ImGui.ColorEdit4(Language.SettingsMarkersMarkTargetingColour, ref targetingColour)) {
                 Plugin.Config.TargetingColour = targetingColour;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             var targetingSize = Plugin.Config.TargetingSize;
             if (ImGui.DragFloat(Language.SettingsMarkersMarkTargetingSize, ref targetingSize, 0.01f, 0f, 15f)) {
                 targetingSize = Math.Max(0f, targetingSize);
                 Plugin.Config.TargetingSize = targetingSize;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             ImGui.EndTabItem();
@@ -202,7 +220,7 @@ public class SettingsWindow : Window {
             var volume = Plugin.Config.SoundVolume * 100f;
             if (ImGui.DragFloat(Language.SettingsSoundVolume, ref volume, .1f, 0f, 100f, "%.1f%%")) {
                 Plugin.Config.SoundVolume = Math.Max(0f, Math.Min(1f, volume / 100f));
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             var devices = Plugin.Watcher.SoundDevices;
@@ -239,7 +257,7 @@ public class SettingsWindow : Window {
             if (ImGui.DragFloat(Language.SettingsSoundCooldown, ref soundCooldown, .01f, 0f, 30f)) {
                 soundCooldown = Math.Max(0f, soundCooldown);
                 Plugin.Config.SoundCooldown = soundCooldown;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             var playWhenClosed = Plugin.Config.PlaySoundWhenClosed;
@@ -376,7 +394,7 @@ public class SettingsWindow : Window {
             ImGui.SetNextItemWidth(150f * ImGui.GetFontSize() / 16f);
             if (ImGui.DragFloat(Language.SettingsRecordsMergeSeconds, ref mergeSeconds, .05f, 0f, 60f, "%.1f")) {
                 Plugin.Config.RecordMergeSeconds = Math.Clamp(mergeSeconds, 0f, 60f);
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             if (ImGui.IsItemHovered()) {
@@ -394,7 +412,7 @@ public class SettingsWindow : Window {
             var pollFrequency = Plugin.Config.PollFrequency;
             if (ImGui.DragInt(Language.SettingsAdvancedPollFrequency, ref pollFrequency, .1f, 1, 1600)) {
                 Plugin.Config.PollFrequency = pollFrequency;
-                Plugin.Config.Save();
+                pendingSave = true;
             }
 
             ImGui.EndTabItem();

@@ -226,7 +226,7 @@ internal class MainWindow : Window {
 
             if (left) {
                 if (Plugin.Config.OpenExamine && ImGui.GetIO().KeyAlt) {
-                    if (obj != null) {
+                    if (obj != null && CanExamine()) {
                         unsafe {
                             var inspect = AgentInspect.Instance();
                             if (inspect != null) {
@@ -249,6 +249,9 @@ internal class MainWindow : Window {
             }
      }
     
+     // 改版後函式位址解不到時 CS 包裝會擲例外；改成顯示既有的「無法查看」提示。
+     private static unsafe bool CanExamine() => AgentInspect.MemberFunctionPointers.ExamineCharacter is not null;
+
      public override bool DrawConditions() {
          var inCombat = Service.Condition[ConditionFlag.InCombat];
          var inInstance = Service.Condition[ConditionFlag.BoundByDuty]
