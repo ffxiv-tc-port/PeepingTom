@@ -14,6 +14,7 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Dalamud.Bindings.ImGui;
 using PeepingTom.Ipc;
 using PeepingTom.Resources;
+using TcUiKit;
 
 namespace PeepingTom;
 
@@ -34,16 +35,9 @@ internal class MainWindow : Window {
     private readonly Dictionary<ulong, IGameObject> objectsThisFrame = new();
     
     private static void HelpMarker(string text) {
-        ImGui.TextDisabled("(?)");
-        if (!ImGui.IsItemHovered()) {
-            return;
+        if (TcUi.InfoMarker(sameLine: false)) {
+            TcUi.Tooltip(text);
         }
-
-        ImGui.BeginTooltip();
-        ImGui.PushTextWrapPos(ImGui.GetFontSize() * 20f);
-        ImGui.TextUnformatted(text);
-        ImGui.PopTextWrapPos();
-        ImGui.EndTooltip();
     }
     
     internal MainWindow(Plugin plugin, PluginUi ui) : base(Plugin.Name) {

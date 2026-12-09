@@ -6,6 +6,7 @@ using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Bindings.ImGui;
 using PeepingTom.Resources;
+using TcUiKit;
 
 namespace PeepingTom;
 
@@ -141,7 +142,7 @@ public class SettingsWindow : Window {
             }
 
             if (ImGui.IsItemHovered()) {
-                ImGui.SetTooltip(Language.SettingsFilterHideBlacklistedHelp);
+                TcUi.Tooltip(Language.SettingsFilterHideBlacklistedHelp);
             }
 
             if (Plugin.Config.HideBlacklistedPlayers && Plugin.Watcher.BlacklistState == BlacklistFilter.ReadState.Unreadable) {
@@ -269,10 +270,12 @@ public class SettingsWindow : Window {
             ImGui.Spacing();
 
             var tataruPraise = Plugin.Config.TataruPraiseOnTarget;
-            if (ImGui.Checkbox(Language.SettingsSoundTataruPraise, ref tataruPraise)) {
+            if (ImGui.Checkbox(Language.SettingsSoundTataruPraise_Short, ref tataruPraise)) {
                 Plugin.Config.TataruPraiseOnTarget = tataruPraise;
                 Plugin.Config.Save();
             }
+
+            TcUi.InfoMarker(Language.SettingsSoundTataruPraise);
 
             ImGui.EndTabItem();
         }
@@ -387,7 +390,7 @@ public class SettingsWindow : Window {
             }
 
             if (ImGui.IsItemHovered()) {
-                ImGui.SetTooltip(Language.SettingsRecordsEnabledHelp);
+                TcUi.Tooltip(Language.SettingsRecordsEnabledHelp);
             }
 
             var mergeSeconds = Plugin.Config.RecordMergeSeconds;
@@ -398,7 +401,7 @@ public class SettingsWindow : Window {
             }
 
             if (ImGui.IsItemHovered()) {
-                ImGui.SetTooltip(Language.SettingsRecordsMergeSecondsHelp);
+                TcUi.Tooltip(Language.SettingsRecordsMergeSecondsHelp);
             }
 
             if (ImGui.Button(Language.RecordsOpen)) {

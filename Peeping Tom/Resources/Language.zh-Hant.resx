@@ -282,4 +282,7 @@
     <data name="RecordsTooltipDuration" xml:space="preserve">
         <value>累計盯著你的時間：{0}</value>
     </data>
+  <data name="SettingsSoundTataruPraise_Short">
+        <value>被盯上時請塔塔露提醒###SettingsSoundTataruPraise</value>
+  </data>
 </root>

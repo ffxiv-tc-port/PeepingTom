@@ -282,4 +282,7 @@
     <data name="RecordsTooltipDuration" xml:space="preserve">
         <value>Total time targeting you: {0}</value>
     </data>
+  <data name="SettingsSoundTataruPraise_Short">
+        <value>Tataru reminder when targeted###SettingsSoundTataruPraise</value>
+  </data>
 </root>

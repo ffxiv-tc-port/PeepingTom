@@ -850,5 +850,14 @@ namespace PeepingTom.Resources {
                 return ResourceManager.GetString("RecordsTooltipDuration", resourceCulture);
             }
         }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Tataru reminder when targeted###SettingsSoundTataruPraise.
+        /// </summary>
+        internal static string SettingsSoundTataruPraise_Short {
+            get {
+                return ResourceManager.GetString("SettingsSoundTataruPraise_Short", resourceCulture);
+            }
+        }
     }
 }
