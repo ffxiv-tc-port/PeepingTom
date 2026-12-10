@@ -53,9 +53,12 @@ namespace PeepingTom {
         private volatile bool settleRequested;
         private bool lastInPvp;
 
-        // 只在框架執行緒碰；音效分頁與播放共用，列舉只在 RefreshSoundDevices 一處。
-        private List<DirectSoundDeviceInfo>? soundDevices;
+        // 音效分頁（框架執行緒）與播放執行緒共用：清單整份換參考、不就地改；列舉一律在鎖內
+        // （NAudio 的 DirectSoundOut.Devices 用靜態清單收結果，兩條執行緒同時列舉會互相寫壞）。
+        private readonly object soundDevicesLock = new();
+        private volatile List<DirectSoundDeviceInfo>? soundDevices;
         private bool slowSoundLogged;
+        private int slowLookupLogged;
         private bool soundEnumerateFailureLogged;
 
         public TargetWatcher(Plugin plugin) {
@@ -79,25 +82,32 @@ namespace PeepingTom {
             settleRequested = true;
         }
 
-        internal IReadOnlyList<DirectSoundDeviceInfo> SoundDevices {
-            get {
-                if (soundDevices == null) {
-                    RefreshSoundDevices();
-                }
-
-                return soundDevices!;
-            }
-        }
+        /// <summary>任何執行緒都可讀；第一次讀會在呼叫端執行緒列舉裝置。</summary>
+        internal IReadOnlyList<DirectSoundDeviceInfo> SoundDevices => soundDevices ?? EnumerateSoundDevices(false);
 
         internal void RefreshSoundDevices() {
-            try {
-                soundDevices = DirectSoundOut.Devices.ToList();
-            } catch (Exception ex) {
-                soundDevices = [];
-                if (!soundEnumerateFailureLogged) {
-                    soundEnumerateFailureLogged = true;
-                    Service.Log.Warning(ex, "Could not enumerate sound devices");
+            EnumerateSoundDevices(true);
+        }
+
+        private List<DirectSoundDeviceInfo> EnumerateSoundDevices(bool force) {
+            lock (soundDevicesLock) {
+                if (!force && soundDevices is { } existing) {
+                    return existing;
                 }
+
+                List<DirectSoundDeviceInfo> devices;
+                try {
+                    devices = DirectSoundOut.Devices.ToList();
+                } catch (Exception ex) {
+                    devices = [];
+                    if (!soundEnumerateFailureLogged) {
+                        soundEnumerateFailureLogged = true;
+                        Service.Log.Warning(ex, "Could not enumerate sound devices");
+                    }
+                }
+
+                soundDevices = devices;
+                return devices;
             }
         }
 
@@ -480,41 +490,29 @@ namespace PeepingTom {
             });
         }
 
+        // 框架執行緒上不碰任何 NAudio 型別：第一次碰會在這裡載入組件並列舉裝置。
         private void PlaySound() {
             var watch = Stopwatch.StartNew();
-            var enumerated = soundDevices == null;
-            DirectSoundDeviceInfo? soundDevice = null;
-            foreach (var candidate in SoundDevices) {
-                if (candidate.Guid == Plugin.Config.SoundDeviceNew) {
-                    soundDevice = candidate;
-                    break;
-                }
-            }
-
-            var lookupMs = watch.Elapsed.TotalMilliseconds;
-            if (soundDevice == null) {
-                ReportSlowSound(lookupMs, lookupMs, enumerated);
-                return;
-            }
-
-            StartSoundThread(soundDevice.Guid);
-            ReportSlowSound(lookupMs, watch.Elapsed.TotalMilliseconds, enumerated);
+            StartSoundThread(Plugin.Config.SoundDeviceNew);
+            ReportSlowSound(watch.Elapsed.TotalMilliseconds);
         }
 
-        private void ReportSlowSound(double lookupMs, double totalMs, bool enumerated) {
+        private void ReportSlowSound(double totalMs) {
             if (slowSoundLogged || totalMs <= 20) {
                 return;
             }
 
             slowSoundLogged = true;
-            Service.Log.Information($"Targeting sound took {totalMs:F1} ms on the framework thread (device lookup {lookupMs:F1} ms, enumerated: {enumerated}); logged once per load");
+            Service.Log.Information($"Targeting sound took {totalMs:F1} ms on the framework thread (device lookup runs on the sound thread); logged once per load");
         }
 
-        private void StartSoundThread(Guid device) {
+        private void StartSoundThread(Guid wanted) {
             new Thread(() => {
                 // 執行緒入口冒出的未處理例外會讓整個遊戲結束。
                 try {
-                    PlaySoundOn(device);
+                    if (FindSoundDevice(wanted) is { } device) {
+                        PlaySoundOn(device);
+                    }
                 } catch (Exception ex) {
                     if (Interlocked.Exchange(ref this._soundThreadFailureLogged, 1) == 0) {
                         Service.Log.Warning(ex, "Unexpected failure while playing the targeting sound");
@@ -528,6 +526,26 @@ namespace PeepingTom {
         private readonly object _unsupportedSoundsLock = new();
         private readonly HashSet<(string Path, DateTime WriteTime)> _unsupportedSounds = [];
         private int _soundThreadFailureLogged;
+
+        /// <returns>null＝設定的裝置不在清單裡（不播，同框架執行緒查找時的行為）。</returns>
+        private Guid? FindSoundDevice(Guid wanted) {
+            var watch = Stopwatch.StartNew();
+            var enumerated = soundDevices == null;
+            Guid? found = null;
+            foreach (var candidate in SoundDevices) {
+                if (candidate.Guid == wanted) {
+                    found = candidate.Guid;
+                    break;
+                }
+            }
+
+            var lookupMs = watch.Elapsed.TotalMilliseconds;
+            if (lookupMs > 20 && Interlocked.Exchange(ref slowLookupLogged, 1) == 0) {
+                Service.Log.Information($"Targeting sound device lookup took {lookupMs:F1} ms on the sound thread (enumerated: {enumerated}); logged once per load");
+            }
+
+            return found;
+        }
 
         private void PlaySoundOn(Guid device) {
             var path = Plugin.Config.SoundPath;
