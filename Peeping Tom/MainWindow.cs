@@ -14,6 +14,7 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Dalamud.Bindings.ImGui;
 using PeepingTom.Ipc;
 using PeepingTom.Resources;
+using TcUiKit;
 
 namespace PeepingTom;
 
@@ -21,21 +22,22 @@ internal class MainWindow : Window {
     private PluginUi Ui { get; }
     private Plugin Plugin { get; }
     
-    public bool IsVisible { get; private set; }
-    
-    private ulong? PreviousFocus { get; set; } = new();
+    private long lastDrawnFrame = -1;
+
+    /// <summary>最近兩次 Framework.Update 內畫過主視窗內容。關窗、DrawConditions 擋住、摺疊、Dalamud 自動隱藏介面都算沒畫。</summary>
+    public bool IsVisible => WatchRules.IsRecentlyDrawn(Plugin.Watcher.FrameCounter, lastDrawnFrame);
+
+    // 滑過名單前的焦點目標（uint.MaxValue＝原本沒有焦點），與我們改成的那位；只存 id，不跨幀存物件。
+    private ulong? PreviousFocus { get; set; }
+    private ulong ourFocusId;
+
+    // 只在 Draw 那一幀內有內容：IGameObject 包裝會被就地改寫成別的物件，不可留到下一幀。
+    private readonly Dictionary<ulong, IGameObject> objectsThisFrame = new();
     
     private static void HelpMarker(string text) {
-        ImGui.TextDisabled("(?)");
-        if (!ImGui.IsItemHovered()) {
-            return;
+        if (TcUi.InfoMarker(sameLine: false)) {
+            TcUi.Tooltip(text);
         }
-
-        ImGui.BeginTooltip();
-        ImGui.PushTextWrapPos(ImGui.GetFontSize() * 20f);
-        ImGui.TextUnformatted(text);
-        ImGui.PopTextWrapPos();
-        ImGui.EndTooltip();
     }
     
     internal MainWindow(Plugin plugin, PluginUi ui) : base(Plugin.Name) {
@@ -45,11 +47,6 @@ internal class MainWindow : Window {
         Size = new Vector2(290, 195);
         SizeCondition = ImGuiCond.FirstUseEver;
         UpdateConfig();
-    }
-
-    public override void Update() {
-        IsVisible = false;
-        base.Update();
     }
 
     public override void PreDraw() {
@@ -66,7 +63,15 @@ internal class MainWindow : Window {
     }
 
     public override void Draw() {
-        IsVisible = true;
+        try {
+            DrawContents();
+        } finally {
+            objectsThisFrame.Clear();
+        }
+    }
+
+    private void DrawContents() {
+        lastDrawnFrame = Plugin.Watcher.FrameCounter;
         var targeting = Plugin.Watcher.CurrentTargeters;
         var previousTargeters = Plugin.Config.KeepHistory ? Plugin.Watcher.PreviousTargeters : null;
 
@@ -74,7 +79,7 @@ internal class MainWindow : Window {
         // create a dictionary for O(1) lookups by actor id
         Dictionary<ulong, IGameObject>? objects = null;
         if (targeting.Count + (previousTargeters?.Count ?? 0) > 1) {
-            var dict = new Dictionary<ulong, IGameObject>();
+            var dict = objectsThisFrame;
             foreach (var obj in Service.ObjectTable) {
                 if (dict.ContainsKey(obj.GameObjectId) || obj.ObjectKind != ObjectKind.Player) {
                     continue;
@@ -128,24 +133,49 @@ internal class MainWindow : Window {
             ImGui.EndListBox();
         }
 
-        var previousFocus = PreviousFocus;
-        if (Plugin.Config.FocusTargetOnHover && !anyHovered && previousFocus != null) {
-            if (previousFocus == uint.MaxValue) {
-                Service.TargetManager.FocusTarget = null;
-            } else {
-                var actor = Service.ObjectTable.FirstOrDefault(a => a.GameObjectId == previousFocus);
-                // either target the actor if still present or target nothing
-                Service.TargetManager.FocusTarget = actor;
-            }
+        ResolveFocus(anyHovered);
+    }
 
-            PreviousFocus = null;
+    /// <summary>框架執行緒每幀呼叫：主視窗沒在畫時，滑過名單改掉的焦點目標不會等到下次畫才還原。</summary>
+    internal void RestoreFocusIfHidden() {
+        if (PreviousFocus != null && !IsVisible) {
+            ResolveFocus(false);
         }
+    }
+
+    private void ResolveFocus(bool hoveringRow) {
+        var previousFocus = PreviousFocus;
+        var current = previousFocus == null ? null : Service.TargetManager.FocusTarget?.GameObjectId;
+        switch (WatchRules.DecideFocus(previousFocus != null, hoveringRow, ourFocusId, current)) {
+            case WatchRules.FocusAction.Keep:
+                return;
+            case WatchRules.FocusAction.Restore:
+                if (previousFocus == uint.MaxValue) {
+                    Service.TargetManager.FocusTarget = null;
+                } else {
+                    // either target the actor if still present or target nothing
+                    Service.TargetManager.FocusTarget = Service.ObjectTable.FirstOrDefault(a => a.GameObjectId == previousFocus);
+                }
+
+                break;
+        }
+
+        PreviousFocus = null;
     }
     
      private void AddEntry(Targeter targeter, IGameObject? obj, ref bool anyHovered, ImGuiSelectableFlags flags = ImGuiSelectableFlags.None) {
             ImGui.BeginGroup();
 
-            ImGui.Selectable(targeter.Name.TextValue, false, flags);
+            var name = targeter.Name.TextValue;
+            var nameX = ImGui.GetCursorPosX();
+            ImGui.Selectable(name, false, flags);
+
+            TargetRecord? record = null;
+            if (Plugin.Config.RecordTargeters && Plugin.Watcher.Records.Tracker.TryGet(name, targeter.HomeWorldId, out var found)) {
+                record = found;
+                ImGui.SameLine(nameX + ImGui.CalcTextSize(name).X + ImGui.GetStyle().ItemSpacing.X);
+                ImGui.TextDisabled(record.CountLabel);
+            }
 
             if (Plugin.Config.ShowTimestamps) {
                 var time = DateTime.UtcNow - targeter.When >= TimeSpan.FromDays(1)
@@ -171,6 +201,10 @@ internal class MainWindow : Window {
             var left = hover && ImGui.IsMouseClicked(ImGuiMouseButton.Left);
             var right = hover && ImGui.IsMouseClicked(ImGuiMouseButton.Right);
 
+            if (hover && record != null) {
+                RecordDisplay.DrawTooltip(record);
+            }
+
             obj ??= Service.ObjectTable.FirstOrDefault(a => a.GameObjectId == targeter.GameObjectId);
 
             // don't count as hovered if the actor isn't here (clears focus target when hovering missing actors)
@@ -181,13 +215,17 @@ internal class MainWindow : Window {
             if (Plugin.Config.FocusTargetOnHover && hover && obj != null) {
                 PreviousFocus ??= Service.TargetManager.FocusTarget?.GameObjectId ?? uint.MaxValue;
                 Service.TargetManager.FocusTarget = obj;
+                ourFocusId = obj.GameObjectId;
             }
 
             if (left) {
                 if (Plugin.Config.OpenExamine && ImGui.GetIO().KeyAlt) {
-                    if (obj != null) {
+                    if (obj != null && CanExamine()) {
                         unsafe {
-                            AgentInspect.Instance()->ExamineCharacter(obj.EntityId);
+                            var inspect = AgentInspect.Instance();
+                            if (inspect != null) {
+                                inspect->ExamineCharacter(obj.EntityId);
+                            }
                         }
                     } else {
                         var error = string.Format(Language.ExamineErrorToast, targeter.Name);
@@ -205,6 +243,9 @@ internal class MainWindow : Window {
             }
      }
     
+     // 改版後函式位址解不到時 CS 包裝會擲例外；改成顯示既有的「無法查看」提示。
+     private static unsafe bool CanExamine() => AgentInspect.MemberFunctionPointers.ExamineCharacter is not null;
+
      public override bool DrawConditions() {
          var inCombat = Service.Condition[ConditionFlag.InCombat];
          var inInstance = Service.Condition[ConditionFlag.BoundByDuty]
@@ -225,6 +266,15 @@ internal class MainWindow : Window {
          RespectCloseHotkey = Plugin.Config.AllowCloseWithEscape;
         
          TitleBarButtons.Clear();
+         if (Plugin.Config.RecordTargeters) {
+             TitleBarButtons.Add(new TitleBarButton() {
+                 AvailableClickthrough = false,
+                 Click = _ => Ui.RecordsWindow.Toggle(),
+                 Icon = FontAwesomeIcon.History,
+                 ShowTooltip = () => ImGui.SetTooltip(Language.RecordsOpen),
+             });
+         }
+
          if (Plugin.Config.ShowSettingsButton) {
              TitleBarButtons.Add(new TitleBarButton() {
                  AvailableClickthrough = false,

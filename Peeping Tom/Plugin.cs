@@ -1,9 +1,7 @@
 ﻿using Dalamud.Game.Command;
 using Dalamud.Plugin;
-using System.Collections.Generic;
 using System.Globalization;
 using PeepingTom.Resources;
-using Lumina.Excel.Sheets;
 
 namespace PeepingTom {
     // ReSharper disable once ClassNeverInstantiated.Global
@@ -15,7 +13,7 @@ namespace PeepingTom {
         internal TargetWatcher Watcher { get; }
         internal IpcManager IpcManager { get; }
 
-        internal bool InPvp { get; private set; }
+        internal bool InPvp => Service.ClientState.IsPvP;
 
         public Plugin(IDalamudPluginInterface pluginInterface) {
             pluginInterface.Create<Service>();
@@ -24,13 +22,12 @@ namespace PeepingTom {
             Config.Initialize(Service.Interface);
             Watcher = new TargetWatcher(this);
             Ui = new PluginUi(this);
-            IpcManager = new IpcManager(this);
 
             OnLanguageChange(Service.Interface.UiLanguage);
             Service.Interface.LanguageChanged += OnLanguageChange;
 
             Service.CommandManager.AddHandler("/ppeepingtom", new CommandInfo(OnCommand) {
-                HelpMessage = "Use with no arguments to show the list. Use with \"c\" or \"config\" to show the config",
+                HelpMessage = "Use with no arguments to show the list. Use with \"c\" or \"config\" to show the config, \"records\" to show the targeting records",
             });
             Service.CommandManager.AddHandler("/ptom", new CommandInfo(OnCommand) {
                 HelpMessage = "Alias for /ppeepingtom",
@@ -39,12 +36,16 @@ namespace PeepingTom {
                 HelpMessage = "Alias for /ppeepingtom",
             });
 
-            Service.ClientState.Login += OnLogin;
-            Service.ClientState.Logout += OnLogout;
-            Service.ClientState.TerritoryChanged += OnTerritoryChange;
             Service.Interface.UiBuilder.Draw += Ui.Draw;
             Service.Interface.UiBuilder.OpenConfigUi += Ui.SettingsWindow.Toggle;
             Service.Interface.UiBuilder.OpenMainUi += Ui.MainWindow.Toggle;
+
+            // IPC 放最後（建構子之後擲例外時 Dalamud 不收回 IPC 註冊）；之後只剩不會擲的訂閱，而且會用到 IpcManager。
+            IpcManager = new IpcManager(this);
+            Service.ClientState.Login += OnLogin;
+            Service.ClientState.Logout += OnLogout;
+            Service.ClientState.TerritoryChanged += OnTerritoryChange;
+            Watcher.Start();
         }
 
         public void Dispose() {
@@ -64,21 +65,19 @@ namespace PeepingTom {
         }
 
         private static void OnLanguageChange(string langCode) {
+            if (langCode == "tw") langCode = "zh-Hant"; // Dalamud TC 內部語言代碼 "tw" 撞 ISO 639-1 的 Twi 語，.NET CultureInfo/ResourceManager 不認；台服繁中對應 zh-Hant
             Language.Culture = new CultureInfo(langCode);
         }
 
         private void OnTerritoryChange(ushort e) {
-            try {
-                var territory = Service.DataManager.GetExcelSheet<TerritoryType>().GetRow(e);
-                InPvp = territory.IsPvpZone;
-            } catch (KeyNotFoundException) {
-                Service.Log.Warning("Could not get territory for current zone");
-            }
+            Watcher.RequestSettle();
         }
 
         private void OnCommand(string command, string args) {
             if (args is "config" or "c") {
                 Ui.SettingsWindow.IsOpen = !Ui.SettingsWindow.IsOpen;
+            } else if (args is "records") {
+                Ui.RecordsWindow.IsOpen = !Ui.RecordsWindow.IsOpen;
             } else {
                 Ui.MainWindow.IsOpen = !Ui.MainWindow.IsOpen;
             }
@@ -92,6 +91,7 @@ namespace PeepingTom {
         private void OnLogout(int type, int code) {
             Ui.MainWindow.IsOpen = false;
             Watcher.ClearPrevious();
+            Watcher.Records.EndAll();
         }
     }
 }
